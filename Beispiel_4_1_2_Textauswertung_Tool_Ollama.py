@@ -2,10 +2,10 @@
 #
 # Name: Beispiel_4_1_2_Textauswertung_Tool_Ollama.py
 # Author: Peter Christen
-# Version: 1.0
-# Date: 06.12.2026 V1.0
-# Purpose: PDFs aus Unterlagen mit Ollama und einer Toolfunktion
-#          benennen und ins aktuelle Arbeitsverzeichnis kopieren.
+# Version: 1.1
+# Date: 06.12.2026 V1.1
+# Purpose: PDFs aus Unterlagen per Ollama mit Tools benennen
+#          und ins aktuelle Arbeitsverzeichnis kopieren.
 #          Die Originaldateien bleiben erhalten.
 #
 ##############################################
@@ -23,9 +23,9 @@ from time import perf_counter
 from ollama import chat
 from pypdf import PdfReader
 
-VERSION = "1.0 / 06.12.2026"
+VERSION = "1.1 / 06.12.2026"
 MODELL = "qwen3-coder:30b"
-MAX_TOOL_RUNDEN = 5
+MAX_TOOL_RUNDEN = 8
 MAX_ZEICHEN = 8000
 
 SYSTEM_PROMPT = (
@@ -66,21 +66,34 @@ SYSTEM_PROMPT = (
 
 
 TOOL_ANWEISUNG = (
-    "\n\nWichtig für die Ausgabe: Gib den Dateinamen nicht als normalen Text aus. "
-    "Rufe stattdessen zwingend das Tool erstelle_dateiname auf und übergib "
-    "den nach obigen Regeln ermittelten Namen als Argument name. "
-    "Das Tool prüft und bereinigt den Namen. Wenn es einen Fehler meldet, "
-    "korrigiere den Aufruf. Sobald ein gültiges Tool-Ergebnis vorliegt, "
-    "antworte kurz und rufe kein weiteres Tool auf."
+    "\n\nFür die Ausgabe gelten folgende verbindliche Schritte: "
+    "1. Rufe erstelle_dateiname mit dem nach obigen Regeln ermittelten Namen auf. "
+    "2. Warte auf das erfolgreiche Tool-Ergebnis. "
+    "3. Rufe kopiere_datei auf, ohne Argumente. Dieses Tool kopiert die aktuelle "
+    "PDF-Datei unter dem bestätigten Namen oder zeigt im Testlauf den Vorgang an. "
+    "Bei einem Fehler im Namen korrigiere den Aufruf von erstelle_dateiname. "
+    "Nach erfolgreichem kopiere_datei antworte kurz und fordere keine weiteren Tools an. "
+    "Gib niemals eigene Dateipfade vor."
 )
 
 
 class Tool:
-    """Kapselt eine Python-Funktion samt Beschreibung und Typinformationen."""
+    """
+    A class representing a reusable piece of code (Tool).
 
-    def __init__(self, name: str, description: str, func: Callable,
-                 arguments: list, outputs: str):
-        """Speichert die Metadaten und die aufrufbare Originalfunktion."""
+    Attributes:
+        name (str): Name of the tool.
+        description (str): A textual description of what the tool does.
+        func (callable): The function this tool wraps.
+        arguments (list): A list of arguments.
+        outputs (str or list): The return type(s) of the wrapped function.
+    """
+    def __init__(self,
+                 name: str,
+                 description: str,
+                 func: Callable,
+                 arguments: list,
+                 outputs: str):
         self.name = name
         self.description = description
         self.func = func
@@ -88,125 +101,206 @@ class Tool:
         self.outputs = outputs
 
     def to_string(self) -> str:
-        """Gibt die Toolbeschreibung einschliesslich der Argumenttypen aus."""
-        args_str = ", ".join(f"{name}: {typ}" for name, typ in self.arguments)
+        """
+        Return a string representation of the tool,
+        including its name, description, arguments, and outputs.
+        """
+        args_str = ", ".join([
+            f"{arg_name}: {arg_type}" for arg_name, arg_type in self.arguments
+        ])
+
         return (
-            f"Tool Name: {self.name}, Description: {self.description}, "
-            f"Arguments: {args_str}, Outputs: {self.outputs}"
+            f"Tool Name: {self.name},"
+            f" Description: {self.description},"
+            f" Arguments: {args_str},"
+            f" Outputs: {self.outputs}"
         )
 
     def __call__(self, *args, **kwargs):
-        """Führt die gekapselte Python-Funktion aus."""
+        """
+        Invoke the underlying function (callable) with provided arguments.
+        """
         return self.func(*args, **kwargs)
 
-
-def tool(func: Callable) -> Tool:
-    """Erstellt analog zum Tool-Beispiel ein Tool aus einer Funktion."""
+def tool(func):
+    """
+    A decorator that creates a Tool instance from the given function.
+    """
+    # Get the function signature
     signature = inspect.signature(func)
 
-    def typname(annotation) -> str:
-        """Wandelt eine Typannotation in einen lesbaren Namen um."""
-        if annotation is inspect.Signature.empty:
-            return "Nicht angegeben"
-        return getattr(annotation, "__name__", str(annotation))
+    # Extract (param_name, param_annotation) pairs for inputs
+    arguments = []
+    for param in signature.parameters.values():
+        annotation_name = (
+            param.annotation.__name__
+            if hasattr(param.annotation, '__name__')
+            else str(param.annotation)
+        )
+        arguments.append((param.name, annotation_name))
 
+    # Determine the return annotation
+    return_annotation = signature.return_annotation
+    if return_annotation is inspect._empty:
+        outputs = "No return annotation"
+    else:
+        outputs = (
+            return_annotation.__name__
+            if hasattr(return_annotation, '__name__')
+            else str(return_annotation)
+        )
+
+    # Use the function's docstring as the description (default if None)
+    description = func.__doc__ or "No description provided."
+
+    # The function name becomes the Tool name
+    name = func.__name__
+
+    # Return a new Tool instance
     return Tool(
-        name=func.__name__,
-        description=inspect.getdoc(func) or "Keine Beschreibung",
+        name=name,
+        description=description,
         func=func,
-        arguments=[
-            (param.name, typname(param.annotation))
-            for param in signature.parameters.values()
-        ],
-        outputs=typname(signature.return_annotation),
+        arguments=arguments,
+        outputs=outputs
     )
 
 
-@tool
-def erstelle_dateiname(name: str) -> str:
-    """Übernimmt den anhand des Dokumentinhalts bestimmten Dateinamen.
+def generate_response(message: str, datei: Path, zielordner: Path,
+                      jahr: str, dry_run: bool, modell: str) -> Path:
+    """Lässt das Modell Namen und Kopiervorgang über zwei Tools steuern.
 
-    Args:
-        name: Dateiname nach den Systemregeln, ohne Jahreszahl und ohne
-            Dateiendung, beispielsweise g-Rechnungen-Domain_chp_05-.
-
-    Returns:
-        Der auf das Namensschema geprüfte Dateiname ohne Jahr und Endung.
+    Die Tools sind an die aktuelle Quelldatei und den festen Zielordner
+    gebunden. Das Modell kann keine beliebigen Pfade oder den Testmodus ändern.
+    Wiederholte Kopieraufrufe geben dasselbe Ergebnis zurück.
     """
-    if not isinstance(name, str):
-        raise ValueError("Der Dateiname muss eine Zeichenkette sein.")
-    # Die bestehende Bereinigung prüft zugleich das erlaubte Namensschema.
-    geprueft = bereinige_name(name, "2000")
-    if geprueft is None:
-        raise ValueError("Der Dateiname entspricht nicht dem geforderten Schema.")
-    ergebnis = geprueft.removesuffix("2000.pdf")
-    print(f"Tool erstelle_dateiname: {ergebnis}", flush=True)
-    return ergebnis
+    bestaetigter_name = None
+    kopiertes_ziel = None
 
+    @tool
+    def erstelle_dateiname(name: str) -> str:
+        """Prüft den inhaltlich ermittelten Namen für die aktuelle PDF-Datei.
 
-def generate_response(message: str, modell: str = MODELL) -> str:
-    """Fragt Ollama ab und führt ausschliesslich registrierte Tools aus.
+        Args:
+            name: Name nach den Systemregeln, ohne Jahr und Endung,
+                beispielsweise g-Rechnungen-Domain_chp_05-.
 
-    Das Ergebnis stammt aus der Toolfunktion, nicht aus freiem Modelltext.
-    Die Schleife erlaubt Korrekturen bei ungültigen Toolargumenten.
-    """
-    available_tools = {erstelle_dateiname.name: erstelle_dateiname}
-    ollama_tools = [eintrag.func for eintrag in available_tools.values()]
+        Returns:
+            Bereinigter Dateiname mit Jahr und PDF-Endung.
+        """
+        nonlocal bestaetigter_name
+        if kopiertes_ziel is not None:
+            return kopiertes_ziel.name
+        if not isinstance(name, str):
+            raise ValueError("name muss eine Zeichenkette sein.")
+        geprueft = bereinige_name(name, jahr)
+        if geprueft is None:
+            raise ValueError("Ungültiger Name: Bitte die Benennungsregeln beachten.")
+        bestaetigter_name = geprueft
+        print(f"Tool erstelle_dateiname: {geprueft}", flush=True)
+        return geprueft
+
+    @tool
+    def kopiere_datei() -> str:
+        """Kopiert die aktuelle PDF unter dem zuvor geprüften Namen.
+
+        Zuerst muss erstelle_dateiname erfolgreich aufgerufen werden.
+        Quelle, Zielordner und Testmodus werden vom Hauptprogramm festgelegt.
+        Im Testmodus wird nichts geschrieben. Die Quelldatei bleibt erhalten.
+        Wiederholte Aufrufe erzeugen keine weitere Kopie.
+
+        Returns:
+            Bestätigung mit dem Zielpfad oder Vorschau im Testmodus.
+        """
+        nonlocal kopiertes_ziel
+        if kopiertes_ziel is not None:
+            return f"Bereits bearbeitet: {kopiertes_ziel}"
+        if bestaetigter_name is None:
+            raise ValueError("Zuerst erstelle_dateiname erfolgreich aufrufen.")
+        ziel = eindeutiger_pfad(zielordner / bestaetigter_name)
+        if dry_run:
+            ergebnis = f"[Testlauf] Kopieren: {datei} -> {ziel}"
+        else:
+            # Exklusives Anlegen verhindert auch bei parallelen Läufen
+            # ein versehentliches Überschreiben bereits vorhandener Dateien.
+            while True:
+                try:
+                    ausgabe = ziel.open("xb")
+                    break
+                except FileExistsError:
+                    ziel = eindeutiger_pfad(zielordner / bestaetigter_name)
+            try:
+                with ausgabe, datei.open("rb") as eingabe:
+                    shutil.copyfileobj(eingabe, ausgabe)
+                shutil.copystat(datei, ziel)
+            except OSError:
+                ziel.unlink(missing_ok=True)
+                raise
+            ergebnis = f"Kopiert: {datei} -> {ziel}"
+        kopiertes_ziel = ziel
+        print(f"Tool kopiere_datei: {ergebnis}", flush=True)
+        return ergebnis
+
+    available_tools = {
+        registered_tool.name: registered_tool
+        for registered_tool in (erstelle_dateiname, kopiere_datei)
+    }
+    ollama_tools = [entry.func for entry in available_tools.values()]
     conversation = [
         {"role": "system", "content": SYSTEM_PROMPT + TOOL_ANWEISUNG},
         {"role": "user", "content": message},
     ]
-    tool_ergebnis = None
 
     for _ in range(MAX_TOOL_RUNDEN):
-        response = chat(
-            model=modell,
-            messages=conversation,
-            tools=ollama_tools,
-            stream=False,
-        )
+        try:
+            response = chat(
+                model=modell, messages=conversation,
+                tools=ollama_tools, stream=False,
+            )
+        except Exception as fehler:
+            if kopiertes_ziel is not None:
+                print(f"Hinweis: Abschlussantwort fehlgeschlagen: {fehler}")
+                return kopiertes_ziel
+            raise
         conversation.append(response.message)
 
         if not response.message.tool_calls:
-            if tool_ergebnis is not None:
-                return tool_ergebnis
+            if kopiertes_ziel is not None:
+                return kopiertes_ziel
             conversation.append({
                 "role": "user",
                 "content": (
-                    "Es liegt noch kein gültiges Tool-Ergebnis vor. "
-                    "Rufe erstelle_dateiname mit dem ermittelten Namen auf."
+                    "Der Vorgang ist noch nicht abgeschlossen. Rufe zuerst "
+                    "erstelle_dateiname und danach kopiere_datei auf."
                 ),
             })
             continue
 
-        # Bei einer neuen Toolrunde muss erneut ein gültiges Ergebnis entstehen.
-        tool_ergebnis = None
         for tool_call in response.message.tool_calls:
             tool_name = tool_call.function.name
             selected_tool = available_tools.get(tool_name)
             if selected_tool is None:
-                raise ValueError(f"Unbekanntes Tool angefordert: {tool_name}")
-
-            try:
-                arguments = tool_call.function.arguments
-                if isinstance(arguments, str):
-                    arguments = json.loads(arguments)
-                if not isinstance(arguments, dict):
-                    raise ValueError("Toolargumente müssen ein Objekt sein.")
-                result = selected_tool(**arguments)
-                tool_ergebnis = result
-            except (TypeError, ValueError) as fehler:
-                result = f"Fehler: {fehler} Bitte korrigiere den Tool-Aufruf."
-
+                result = f"Fehler: Unbekanntes Tool {tool_name}."
+            else:
+                try:
+                    arguments = tool_call.function.arguments
+                    if isinstance(arguments, str):
+                        arguments = json.loads(arguments)
+                    if not isinstance(arguments, dict):
+                        raise ValueError("Toolargumente müssen ein Objekt sein.")
+                    result = selected_tool(**arguments)
+                except (TypeError, ValueError, OSError) as fehler:
+                    result = f"Fehler: {fehler}"
+                    print(f"Tool {tool_name}: {result}", flush=True)
             conversation.append({
-                "role": "tool",
-                "tool_name": tool_name,
-                "content": str(result),
+                "role": "tool", "tool_name": tool_name, "content": str(result),
             })
 
+    if kopiertes_ziel is not None:
+        return kopiertes_ziel
     raise RuntimeError(
-        f"Nach {MAX_TOOL_RUNDEN} Modellabfragen liegt keine "
-        "abgeschlossene Antwort mit gültigem Tool-Ergebnis vor."
+        f"Nach {MAX_TOOL_RUNDEN} Modellabfragen wurde kein erfolgreicher "
+        "Kopier- bzw. Testlauf abgeschlossen."
     )
 
 
@@ -258,26 +352,24 @@ def eindeutiger_pfad(ziel: Path) -> Path:
 
 
 def dokumentation(parser: argparse.ArgumentParser) -> None:
-    """Zeigt Zweck, Tool-Ablauf und Anwendung des Skripts an."""
-    print(f"Dokumentation: {Path(__file__).name} – Version {VERSION}")
+    """Zeigt die Dokumentation und die Kommandozeilenoptionen an."""
+    print(f"{Path(__file__).name} – Version {VERSION}")
     print(
-        "\nLiest PDF-Dateien direkt aus ./Unterlagen und extrahiert deren Text.\n"
-        "Ollama bestimmt den Namen und ruft das registrierte Tool auf.\n"
-        "Das geprüfte Tool-Ergebnis wird um das Jahr ergänzt.\n"
-        "Anschliessend kopiert Python die PDFs ins aktuelle Arbeitsverzeichnis.\n"
-        "Die Originale bleiben erhalten; vorhandene Zielnamen erhalten Zähler.\n"
-        "--dry-run führt die KI-Auswertung aus, kopiert jedoch keine Dateien.\n"
-        "Das Modell muss Tool-Aufrufe unterstützen und lokal verfügbar sein.\n"
-        "PDFs ohne extrahierbaren Text werden übersprungen (keine OCR).\n"
-        "Wiederholte Läufe erstellen weitere Kopien.\n"
+        "\nPDFs aus ./Unterlagen per Ollama auswerten.\n"
+        "Tool 1: erstelle_dateiname prüft den vom Modell ermittelten Namen.\n"
+        "Tool 2: kopiere_datei kopiert die aktuelle PDF ins Arbeitsverzeichnis.\n"
+        "Die Originale bleiben erhalten; bestehende Ziele werden nicht überschrieben.\n"
+        "--dry-run: KI und beide Tools laufen, aber es wird nichts geschrieben.\n"
+        "Wiederholte Toolaufrufe je PDF erzeugen keine zusätzlichen Kopien.\n"
+        "Ein erneuter Skriptstart erstellt dagegen weitere Kopien mit Zähler.\n"
+        "Das lokale Modell muss Tool-Aufrufe unterstützen.\n"
+        "Es werden höchstens 8000 Textzeichen je PDF ausgewertet; keine OCR.\n"
     )
-    print(erstelle_dateiname.to_string())
-    print("\nAnwendung\n==========")
     parser.print_help()
 
 
 def main() -> None:
-    """Verarbeitet die PDF-Dateien mit KI-Toolaufrufen und kopiert sie."""
+    """Verarbeitet PDFs mit Namens- und Kopiertool unter Ollama-Steuerung."""
     parser = argparse.ArgumentParser(
         description=(
             "PDF-Dateien aus Unterlagen per KI benennen und als Kopien "
@@ -298,9 +390,7 @@ def main() -> None:
         "-m", "--model", default=MODELL,
         help=f"Ollama-Modell mit Tool-Unterstützung (Standard: {MODELL})",
     )
-    general.add_argument(
-        "--doc", action="store_true", help="Dokumentation anzeigen",
-    )
+    general.add_argument("--doc", action="store_true", help="Dokumentation anzeigen")
     parser.add_argument(
         "-V", "--version", action="version", version=f"Version: {VERSION}",
         help="Version anzeigen",
@@ -349,32 +439,22 @@ def main() -> None:
             continue
 
         try:
-            response = generate_response(inhalt, modell=args.model)
+            generate_response(
+                message=inhalt,
+                datei=datei,
+                zielordner=zielordner,
+                jahr=jahr,
+                dry_run=args.dry_run,
+                modell=args.model,
+            )
         except Exception as fehler:
-            print(f"Fehler bei der KI-Anfrage: {fehler}")
+            print(f"Fehler bei der KI-/Tool-Verarbeitung: {fehler}")
             continue
 
-        neuer_name = bereinige_name(response, jahr)
-        if neuer_name is None:
-            print(f"Ungültige KI-Antwort, übersprungen: {response.strip()!r}")
-            continue
-
-        ziel = eindeutiger_pfad(zielordner / neuer_name)
+        bearbeitet += 1
         ende=perf_counter()
         diff=round(ende-start,6)
-
-        if args.dry_run:
-            print(f"[Testlauf] Kopieren: {datei} -> {ziel}")
-            print(f"In {diff} Sekunden")
-        else:
-            try:
-                shutil.copy2(datei, ziel)
-            except OSError as fehler:
-                print(f"Datei konnte nicht kopiert werden: {fehler}")
-                continue
-            print(f"Kopiert: {datei} -> {ziel}")
-            print(f"In {diff} Sekunden")
-        bearbeitet += 1
+        print(f"Zeitdauer: {diff} Sekunden")
 
     aktion = "Zum Kopieren vorgesehen" if args.dry_run else "Kopiert"
     print(f"\n{aktion}: {bearbeitet} von {len(dateien)} Dateien")
