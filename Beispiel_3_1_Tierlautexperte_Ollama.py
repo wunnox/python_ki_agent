@@ -1,5 +1,5 @@
 ##############################################
-# Name: Beispiel_3_1_Ollama.py
+# Name: Beispiel_3_1_Tierlautexperte_Ollama.py
 # Zweck: LLM-Anfrage mit Systemrolle und Benutzerrolle
 #        Mit Schleife ohne Gesprächsverlauf
 ##############################################

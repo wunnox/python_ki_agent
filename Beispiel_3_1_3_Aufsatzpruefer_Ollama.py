@@ -1,5 +1,5 @@
 ##############################################
-# Name: Beispiel_3_2_3_Ollama.py
+# Name: Beispiel_3_1_3_Aufsatzpruefer_Ollama.py
 # Zweck: Schülertexte zu Sonne, Erde und Mond
 #        aus Dateien einlesen und beurteilen
 #        Je Datei eine Anfrage ohne Gesprächsverlauf

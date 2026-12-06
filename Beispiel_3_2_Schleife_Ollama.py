@@ -1,5 +1,5 @@
 ##############################################
-# Name: Beispiel_3_2_Ollama.py
+# Name: Beispiel_3_2_Schleife_Ollama.py
 # Zweck: LLM-Anfrage mit Systemrolle und Benutzerrolle und einem freien Gesprächsverlauf
 #        Mit Schleife ohne Gesprächsverlauf
 ##############################################
@@ -14,7 +14,7 @@ def generate_response(message) -> str:
         model="gemma4:26b",
         stream = False,
         think = False,
-        messages=[{"role": "system", "content": "Du bist ein Tier-Experte. Antworte in kurzen Sätzen."},{"role": "user", "content": message}]
+        messages=[{"role": "system", "content": "Du bist ein Tierexperte. Antworte in kurzen Sätzen."},{"role": "user", "content": message}]
     )
     return response["message"]["content"]
 

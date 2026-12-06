@@ -1,5 +1,5 @@
 ##############################################
-# Name: Beispiel_3_3_Ollama.py
+# Name: Beispiel_3_3_assistant_Ollama.py
 # Zweck: Konversation mit System-, Benutzer-
 #        und Assistant-Rolle.
 # Beenden mit: ende
@@ -19,8 +19,6 @@ def generate_response(messages: list[dict[str, str]]) -> str:
     )
 
     return response["message"]["content"]
-
-
 
 # Die Systemrolle wird einmalig am Anfang gesetzt.
 messages = [{"role": "system", "content": "Du bist ein Tier-Experte. Antworte in kurzen Sätzen."}]

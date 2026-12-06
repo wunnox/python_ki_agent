@@ -1,5 +1,5 @@
 ##############################################
-# Name: Beispiel_3_2_2_Ollama.py
+# Name: Beispiel_3_1_1_Statistik_Ollama.py
 # Zweck: LLM-Anfrage mit Systemrolle und Benutzerrolle Auswerten von Statistikzahlen
 #        Mit Schleife ohne Gesprächsverlauf
 ##############################################

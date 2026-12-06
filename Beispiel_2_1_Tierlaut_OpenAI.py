@@ -1,5 +1,5 @@
 ##############################################
-# Name: Beispiel_2_1_OpenAI.py
+# Name: Beispiel_2_1_Tierlaut_OpenAI.py
 # Zweck: LLM-Anfrage nur mit der Rolle "user"
 #        Mit Schleife ohne Gesprächsverlauf
 #

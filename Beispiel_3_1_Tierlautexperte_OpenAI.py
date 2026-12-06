@@ -1,5 +1,5 @@
 ##############################################
-# Name: Beispiel_3_1_OpenAI.py
+# Name: Beispiel_3_1_Tierlautexperte_OpenAI.py
 # Zweck: LLM-Anfrage mit Systemrolle und Benutzerrolle
 #        Mit Schleife ohne Gesprächsverlauf
 #
