@@ -11,7 +11,7 @@ from time import perf_counter
 def generate_response(message) -> str:
     """Call LLM to get response"""
     response = chat(
-        model="glm-4.7-flash:latest",
+        model="gemma4:26b",
         stream = False,
         think = False,
         messages=[{"role": "system", "content": "Du bist ein Statistiker und bewertest Zahlenreihen. Antworte in ein/zwei Sätzen"},{"role": "user", "content": message}]
